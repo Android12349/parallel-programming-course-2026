@@ -10,6 +10,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.Future;
 import java.util.concurrent.RecursiveTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class Stage1Runner implements AutoCloseable {
@@ -30,7 +31,13 @@ final class Stage1Runner implements AutoCloseable {
         }
     }
 
-    record Run(long count, List<Stage1Search.Route> top, long nanos, long[] work) {}
+    record WorkerWork(long[] routes, long[] searchNanos) {
+        WorkerWork(int workers) {
+            this(new long[workers], new long[workers]);
+        }
+    }
+
+    record Run(long count, List<Stage1Search.Route> top, long nanos, WorkerWork work) {}
 
     static final int DEFAULT_THRESHOLD = 16;
     private final Stage1Search search;
@@ -55,7 +62,7 @@ final class Stage1Runner implements AutoCloseable {
         if (mode == Mode.FORK_JOIN) {
             AtomicInteger nextWorker = new AtomicInteger();
             forkJoin = new ForkJoinPool(threads, pool -> new Worker(pool, nextWorker.getAndIncrement()),
-                    null, false, threads, threads, 1, pool -> true, 60, java.util.concurrent.TimeUnit.SECONDS);
+                    null, false, threads, threads, 1, pool -> true, 60, TimeUnit.SECONDS);
         } else {
             forkJoin = null;
         }
@@ -64,7 +71,7 @@ final class Stage1Runner implements AutoCloseable {
     Run run(Stage1Search.Query query, boolean profile) throws InterruptedException, ExecutionException {
         long start = System.nanoTime();
         Stage1Search.FirstFlights first = search.firstFlights(query);
-        long[] work = profile ? new long[mode == Mode.SEQ ? 1 : threads] : null;
+        WorkerWork work = profile ? new WorkerWork(mode == Mode.SEQ ? 1 : threads) : null;
         Stage1Search.Result result = switch (mode) {
             case SEQ -> range(query, first, first.start(), first.end(), work, 0);
             case STATIC -> runStatic(query, first, work);
@@ -75,13 +82,17 @@ final class Stage1Runner implements AutoCloseable {
     }
 
     private Stage1Search.Result range(Stage1Search.Query query, Stage1Search.FirstFlights first,
-                                      int start, int end, long[] work, int worker) {
+                                      int start, int end, WorkerWork work, int worker) {
+        long startTime = work == null ? 0 : System.nanoTime();
         Stage1Search.Result result = search.searchRange(query, first, start, end);
-        if (work != null) work[worker] += result.count();
+        if (work != null) {
+            work.searchNanos()[worker] += System.nanoTime() - startTime;
+            work.routes()[worker] += result.count();
+        }
         return result;
     }
 
-    private Stage1Search.Result runStatic(Stage1Search.Query query, Stage1Search.FirstFlights first, long[] work)
+    private Stage1Search.Result runStatic(Stage1Search.Query query, Stage1Search.FirstFlights first, WorkerWork work)
             throws InterruptedException, ExecutionException {
         int activeWorkers = Math.min(threads, first.size());
         List<Future<Stage1Search.Result>> tasks = new ArrayList<>(activeWorkers);
@@ -110,9 +121,9 @@ final class Stage1Runner implements AutoCloseable {
         private final Stage1Search.FirstFlights first;
         private final int start;
         private final int end;
-        private final long[] work;
+        private final WorkerWork work;
 
-        SearchTask(Stage1Search.Query query, Stage1Search.FirstFlights first, int start, int end, long[] work) {
+        SearchTask(Stage1Search.Query query, Stage1Search.FirstFlights first, int start, int end, WorkerWork work) {
             this.query = query;
             this.first = first;
             this.start = start;
