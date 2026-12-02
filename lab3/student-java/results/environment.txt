@@ -1,0 +1,9 @@
+Java: 21.0.12 (Eclipse Adoptium)
+OS: Windows 11 10.0 (amd64)
+Logical CPUs available to JVM (P): 16
+Warmup rounds: 3
+Measured rounds: 5
+Threads in speedup sweep: [1, 2, 4, 8, 16, 32]
+ForkJoin threshold in speedup sweep: 2
+Q6 first flights: 78
+JVM options: [-Xmx1g]

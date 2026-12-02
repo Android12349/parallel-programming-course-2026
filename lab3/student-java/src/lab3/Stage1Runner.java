@@ -39,7 +39,7 @@ final class Stage1Runner implements AutoCloseable {
 
     record Run(long count, List<Stage1Search.Route> top, long nanos, WorkerWork work) {}
 
-    static final int DEFAULT_THRESHOLD = 16;
+    static final int DEFAULT_THRESHOLD = 2;
     private final Stage1Search search;
     private final Mode mode;
     private final int threads;

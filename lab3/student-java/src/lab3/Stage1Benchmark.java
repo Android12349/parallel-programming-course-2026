@@ -54,7 +54,9 @@ public final class Stage1Benchmark {
         Map<Integer, Stage1Runner.Run> reference = new HashMap<>();
         Configuration seq = new Configuration(Stage1Runner.Mode.SEQ, 1, 0);
         Configuration staticAtP = new Configuration(Stage1Runner.Mode.STATIC, processors, 0);
-        Configuration fastest = staticAtP;
+        Map<Integer, Long> staticTimesAtP = new HashMap<>();
+        Map<Integer, Long> forkJoinTimesAtP = new HashMap<>();
+        int bestHeavyThreshold = threshold;
         try (PrintWriter samples = new PrintWriter(Files.newBufferedWriter(results.resolve("samples.csv")));
              PrintWriter summary = new PrintWriter(Files.newBufferedWriter(results.resolve("timings.csv")))) {
             samples.println("series,query,mode,threads,threshold,sample,nanos");
@@ -62,16 +64,15 @@ public final class Stage1Benchmark {
             Map<Integer, Long> baseline = measure(search, seq, queries, "threads", reference, samples);
             summarize(summary, "threads", seq, baseline, baseline, queries);
 
-            long fastestAtP = Long.MAX_VALUE;
             for (int threads : threadCounts(processors)) {
                 for (Configuration configuration : List.of(
                         new Configuration(Stage1Runner.Mode.STATIC, threads, 0),
                         new Configuration(Stage1Runner.Mode.FORK_JOIN, threads, threshold))) {
                     Map<Integer, Long> times = measure(search, configuration, queries, "threads", reference, samples);
                     summarize(summary, "threads", configuration, times, baseline, queries);
-                    if (threads == processors && times.get(HEAVY_QUERY) < fastestAtP) {
-                        fastestAtP = times.get(HEAVY_QUERY);
-                        fastest = configuration;
+                    if (threads == processors) {
+                        if (configuration.mode() == Stage1Runner.Mode.STATIC) staticTimesAtP.putAll(times);
+                        else forkJoinTimesAtP.putAll(times);
                     }
                 }
             }
@@ -80,18 +81,29 @@ public final class Stage1Benchmark {
                 Configuration configuration = new Configuration(Stage1Runner.Mode.FORK_JOIN, processors, size);
                 Map<Integer, Long> times = measure(search, configuration, List.of(heavy), "threshold", reference, samples);
                 summarize(summary, "threshold", configuration, times, baseline, List.of(heavy));
-                if (times.get(HEAVY_QUERY) < fastestAtP) {
-                    fastestAtP = times.get(HEAVY_QUERY);
-                    fastest = configuration;
+                if (times.get(HEAVY_QUERY) < forkJoinTimesAtP.get(HEAVY_QUERY)) {
+                    forkJoinTimesAtP.put(HEAVY_QUERY, times.get(HEAVY_QUERY));
+                    bestHeavyThreshold = size;
                 }
             }
             if (samples.checkError() || summary.checkError()) throw new IllegalStateException("Cannot write benchmark CSVs");
         }
 
+        Stage1Search.Query profiled = heavy;
+        double bestForkJoinSpeedup = 1.0;
+        for (Stage1Search.Query candidate : queries.subList(0, 3)) {
+            double relative = (double) staticTimesAtP.get(candidate.number()) / forkJoinTimesAtP.get(candidate.number());
+            if (relative > bestForkJoinSpeedup) {
+                bestForkJoinSpeedup = relative;
+                profiled = candidate;
+            }
+        }
+        int profileThreshold = profiled.number() == HEAVY_QUERY ? bestHeavyThreshold : threshold;
+        Configuration forkJoinAtP = new Configuration(Stage1Runner.Mode.FORK_JOIN, processors, profileThreshold);
         try (PrintWriter work = new PrintWriter(Files.newBufferedWriter(results.resolve("work.csv")))) {
             work.println("role,query,mode,threads,threshold,worker,routes,search_nanos");
-            profile(search, staticAtP, heavy, "simple", reference, work);
-            profile(search, fastest, heavy, "fastest", reference, work);
+            profile(search, staticAtP, profiled, "simple", reference, work);
+            profile(search, forkJoinAtP, profiled, bestForkJoinSpeedup > 1.0 ? "fastest" : "comparison", reference, work);
             if (work.checkError()) throw new IllegalStateException("Cannot write workload CSV");
         }
     }

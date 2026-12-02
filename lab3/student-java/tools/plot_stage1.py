@@ -76,7 +76,10 @@ def plot_thresholds(results, timings):
 def plot_work(results, work):
     figure, axes = plt.subplots(1, 2, figsize=(10.5, 4.0), sharey=True, layout="constrained")
     figure.suptitle(f"Q{work[0]['query']} · Время работы потоков")
-    for axis, role, role_name in zip(axes, ("simple", "fastest"), ("Простой вариант", "Быстрый вариант")):
+    faster_forkjoin = any(row["role"] == "fastest" for row in work)
+    roles = ("simple", "fastest" if faster_forkjoin else "comparison")
+    titles = ("Простой вариант", "Быстрый вариант") if faster_forkjoin else ("Простой и быстрый вариант", "Для сравнения")
+    for axis, role, role_name in zip(axes, roles, titles):
         rows = [row for row in work if row["role"] == role]
         mode = rows[0]["mode"]
         threshold = rows[0]["threshold"]
@@ -88,7 +91,7 @@ def plot_work(results, work):
         axis.set_xticks(x[::max(1, len(x) // 16)])
         axis.grid(axis="y", alpha=0.25, zorder=0)
     axes[0].set_ylabel("Время поиска в задачах, мс")
-    save(figure, results / f"work-q{work[0]['query']}.png")
+    save(figure, results / "work.png")
 
 
 def main():
