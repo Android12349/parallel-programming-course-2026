@@ -11,24 +11,34 @@ public final class Stage1Main {
     private Stage1Main() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 2) {
-            System.err.println("Usage: java -cp out lab3.Stage1Main <schedule.bin> <queries.txt>");
+        if (args.length < 2 || args.length % 2 != 0) {
+            System.err.println("Usage: java -cp out lab3.Stage1Main <schedule.bin> <queries.txt>"
+                    + " [--mode seq|static|forkjoin] [--threads N] [--threshold N]");
             System.exit(2);
+        }
+        Stage1Runner.Mode mode = Stage1Runner.Mode.SEQ;
+        int threads = Runtime.getRuntime().availableProcessors();
+        int threshold = Stage1Runner.DEFAULT_THRESHOLD;
+        for (int i = 2; i < args.length; i += 2) {
+            switch (args[i]) {
+                case "--mode" -> mode = Stage1Runner.Mode.parse(args[i + 1]);
+                case "--threads" -> threads = Integer.parseInt(args[i + 1]);
+                case "--threshold" -> threshold = Integer.parseInt(args[i + 1]);
+                default -> throw new IllegalArgumentException("Unknown option: " + args[i]);
+            }
         }
 
         Schedule schedule = Schedule.open(Path.of(args[0]));
         List<Stage1Search.Query> queries = readQueries(Path.of(args[1]), schedule);
         Stage1Search search = new Stage1Search(new FlightIndex(schedule));
-        for (Stage1Search.Query query : queries) {
-            long start = System.nanoTime();
-            Stage1Search.FirstFlights first = search.firstFlights(query);
-            Stage1Search.Result result = search.searchRange(query, first, first.start(), first.end());
-            List<Stage1Search.Route> top = result.sortedTop();
-            double elapsed = (System.nanoTime() - start) / 1e6;
-            System.out.printf(Locale.ROOT, "Q%d %s %s %d count=%d ms=%.3f%n",
-                    query.number(), query.fromCode(), query.toCode(), query.day(), result.count(), elapsed);
-            for (Stage1Search.Route route : top) {
-                System.out.printf("  %d %d %s%n", route.price(), route.duration(), route.flightIds());
+        try (Stage1Runner runner = new Stage1Runner(search, mode, threads, threshold)) {
+            for (Stage1Search.Query query : queries) {
+                Stage1Runner.Run run = runner.run(query, false);
+                System.out.printf(Locale.ROOT, "Q%d %s %s %d count=%d ms=%.3f%n",
+                        query.number(), query.fromCode(), query.toCode(), query.day(), run.count(), run.nanos() / 1e6);
+                for (Stage1Search.Route route : run.top()) {
+                    System.out.printf("  %d %d %s%n", route.price(), route.duration(), route.flightIds());
+                }
             }
         }
     }
