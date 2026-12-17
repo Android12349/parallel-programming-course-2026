@@ -1,7 +1,9 @@
 package lab3;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -10,6 +12,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RecursiveTask;
 
 final class Stage1Runner implements AutoCloseable {
+    static final int DEFAULT_THRESHOLD = 2;
+
     enum Mode {
         SEQ, STATIC, FORK_JOIN
     }
@@ -40,19 +44,34 @@ final class Stage1Runner implements AutoCloseable {
 
     Stage1Search.Result run(int origin, int destination, int day)
             throws InterruptedException, ExecutionException {
+        return run(origin, destination, day, null);
+    }
+
+    List<Long> profile(int origin, int destination, int day) throws InterruptedException, ExecutionException {
+        ConcurrentHashMap<Thread, Long> work = new ConcurrentHashMap<>();
+        run(origin, destination, day, work);
+        return work.entrySet().stream()
+                .sorted(Comparator.comparingLong(entry -> entry.getKey().threadId()))
+                .map(entry -> entry.getValue())
+                .toList();
+    }
+
+    private Stage1Search.Result run(int origin, int destination, int day, ConcurrentHashMap<Thread, Long> work)
+            throws InterruptedException, ExecutionException {
         if (mode == Mode.SEQ) {
             return search.search(origin, destination, day);
         }
 
         Stage1Search.FirstFlights first = search.firstFlights(origin, day);
         if (mode == Mode.FORK_JOIN) {
-            return forkJoinPool.invoke(new SearchTask(origin, destination, first.ids(), first.start(), first.end()));
+            return forkJoinPool.invoke(new SearchTask(origin, destination, first.ids(), first.start(), first.end(), work));
         }
 
-        return runStatic(origin, destination, first);
+        return runStatic(origin, destination, first, work);
     }
 
-    private Stage1Search.Result runStatic(int origin, int destination, Stage1Search.FirstFlights first)
+    private Stage1Search.Result runStatic(int origin, int destination, Stage1Search.FirstFlights first,
+            ConcurrentHashMap<Thread, Long> work)
             throws InterruptedException, ExecutionException {
         int size = first.size();
         int activeWorkers = Math.min(workers.size(), size);
@@ -61,7 +80,7 @@ final class Stage1Runner implements AutoCloseable {
             int start = first.start() + (int) ((long) i * size / activeWorkers);
             int end = first.start() + (int) ((long) (i + 1) * size / activeWorkers);
             tasks.add(workers.get(i).submit(
-                    () -> search.searchRange(origin, destination, first.ids(), start, end)));
+                    () -> searchRange(origin, destination, first.ids(), start, end, work)));
         }
 
         List<Stage1Search.Result> parts = new ArrayList<>(activeWorkers);
@@ -71,31 +90,48 @@ final class Stage1Runner implements AutoCloseable {
         return Stage1Search.mergeResults(parts);
     }
 
+    private Stage1Search.Result searchRange(int origin, int destination, int[] departures, int start, int end,
+            ConcurrentHashMap<Thread, Long> work) {
+        if (work == null) {
+            return search.searchRange(origin, destination, departures, start, end);
+        }
+
+        long startTime = System.nanoTime();
+        Stage1Search.Result result = search.searchRange(origin, destination, departures, start, end);
+        if (end > start) {
+            work.merge(Thread.currentThread(), System.nanoTime() - startTime, Long::sum);
+        }
+        return result;
+    }
+
     private final class SearchTask extends RecursiveTask<Stage1Search.Result> {
         private final int origin;
         private final int destination;
         private final int[] departures;
         private final int start;
         private final int end;
+        private final ConcurrentHashMap<Thread, Long> work;
 
-        SearchTask(int origin, int destination, int[] departures, int start, int end) {
+        SearchTask(int origin, int destination, int[] departures, int start, int end,
+                ConcurrentHashMap<Thread, Long> work) {
             this.origin = origin;
             this.destination = destination;
             this.departures = departures;
             this.start = start;
             this.end = end;
+            this.work = work;
         }
 
         @Override
         protected Stage1Search.Result compute() {
             if (end - start <= threshold) {
-                return search.searchRange(origin, destination, departures, start, end);
+                return searchRange(origin, destination, departures, start, end, work);
             }
 
             int middle = start + (end - start) / 2;
-            SearchTask right = new SearchTask(origin, destination, departures, middle, end);
+            SearchTask right = new SearchTask(origin, destination, departures, middle, end, work);
             right.fork();
-            Stage1Search.Result left = new SearchTask(origin, destination, departures, start, middle).compute();
+            Stage1Search.Result left = new SearchTask(origin, destination, departures, start, middle, work).compute();
             return Stage1Search.mergeResults(List.of(left, right.join()));
         }
     }

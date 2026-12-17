@@ -3,14 +3,18 @@ package lab3;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 
 public class Stage1Main {
+    record Query(int number, String originCode, String destinationCode, int origin, int destination, int day) {}
+
     public static void main(String[] args) throws IOException, InterruptedException, ExecutionException {
         Stage1Runner.Mode mode = Stage1Runner.Mode.SEQ;
         int threads = Runtime.getRuntime().availableProcessors();
-        int threshold = 2;
+        int threshold = Stage1Runner.DEFAULT_THRESHOLD;
         for (int i = 0; i < args.length; i += 2) {
             if (i + 1 == args.length) {
                 throw new IllegalArgumentException("Missing value for " + args[i]);
@@ -35,27 +39,34 @@ public class Stage1Main {
         Stage1Search search = new Stage1Search(schedule, index);
 
         try (Stage1Runner runner = new Stage1Runner(search, mode, threads, threshold)) {
-            int queryNumber = 0;
-            for (String line : Files.readAllLines(data.resolve("queries.txt"))) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                String[] query = line.strip().split("\\s+");
-                int origin = schedule.airportId(query[0]);
-                int destination = schedule.airportId(query[1]);
-                int day = Integer.parseInt(query[2]);
-
+            for (Query query : readQueries(data.resolve("queries.txt"), schedule)) {
                 long start = System.nanoTime();
-                Stage1Search.Result result = runner.run(origin, destination, day);
+                Stage1Search.Result result = runner.run(query.origin(), query.destination(), query.day());
                 double elapsedMs = (System.nanoTime() - start) / 1000000.0;
 
                 System.out.printf(Locale.ROOT, "Q%d %s %s %d count=%d ms=%.3f%n",
-                        ++queryNumber, query[0], query[1], day, result.count(), elapsedMs);
+                        query.number(), query.originCode(), query.destinationCode(), query.day(),
+                        result.count(), elapsedMs);
                 for (Stage1Search.Route route : result.routes()) {
                     System.out.printf(Locale.ROOT, "  %d %d %s%n",
                             route.price(), route.duration(), route.flightIds());
                 }
             }
         }
+    }
+
+    static List<Query> readQueries(Path file, Schedule schedule) throws IOException {
+        List<Query> queries = new ArrayList<>();
+        for (String line : Files.readAllLines(file)) {
+            if (line.isBlank()) {
+                continue;
+            }
+            String[] fields = line.strip().split("\\s+");
+            int origin = schedule.airportId(fields[0]);
+            int destination = schedule.airportId(fields[1]);
+            int day = Integer.parseInt(fields[2]);
+            queries.add(new Query(queries.size() + 1, fields[0], fields[1], origin, destination, day));
+        }
+        return queries;
     }
 }
