@@ -10,6 +10,7 @@ public class Stage1Main {
     public static void main(String[] args) throws IOException, InterruptedException, ExecutionException {
         Stage1Runner.Mode mode = Stage1Runner.Mode.SEQ;
         int threads = Runtime.getRuntime().availableProcessors();
+        int threshold = 2;
         for (int i = 0; i < args.length; i += 2) {
             if (i + 1 == args.length) {
                 throw new IllegalArgumentException("Missing value for " + args[i]);
@@ -19,9 +20,11 @@ public class Stage1Main {
                 case "--mode" -> mode = switch (value) {
                     case "seq" -> Stage1Runner.Mode.SEQ;
                     case "static" -> Stage1Runner.Mode.STATIC;
+                    case "forkjoin" -> Stage1Runner.Mode.FORK_JOIN;
                     default -> throw new IllegalArgumentException("Unknown mode: " + value);
                 };
                 case "--threads" -> threads = Integer.parseInt(value);
+                case "--threshold" -> threshold = Integer.parseInt(value);
                 default -> throw new IllegalArgumentException("Unknown option: " + args[i]);
             }
         }
@@ -31,7 +34,7 @@ public class Stage1Main {
         FlightIndex index = new FlightIndex(schedule);
         Stage1Search search = new Stage1Search(schedule, index);
 
-        try (Stage1Runner runner = new Stage1Runner(search, mode, threads)) {
+        try (Stage1Runner runner = new Stage1Runner(search, mode, threads, threshold)) {
             int queryNumber = 0;
             for (String line : Files.readAllLines(data.resolve("queries.txt"))) {
                 if (line.isBlank()) {
