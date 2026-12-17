@@ -3,13 +3,17 @@ package lab3;
 final class FlightIndex {
     private final Schedule schedule;
     private final int[][] byOrigin;
+    private final int[][] bySegment;
 
     FlightIndex(Schedule schedule) {
         this.schedule = schedule;
         int[] flightsPerAirport = new int[schedule.nAirports];
+        int[] flightsPerSegment = new int[schedule.nAirports * schedule.nAirports];
         int lastDeparture = 0;
         for (int id = 0; id < schedule.nFlights; id++) {
-            flightsPerAirport[schedule.from(id)]++;
+            int origin = schedule.from(id);
+            flightsPerAirport[origin]++;
+            flightsPerSegment[segmentId(origin, schedule.to(id))]++;
             lastDeparture = Math.max(lastDeparture, schedule.dep(id));
         }
 
@@ -36,15 +40,31 @@ final class FlightIndex {
             byOrigin[airport] = new int[flightsPerAirport[airport]];
         }
 
+        bySegment = new int[flightsPerSegment.length][];
+        for (int segment = 0; segment < bySegment.length; segment++) {
+            bySegment[segment] = new int[flightsPerSegment[segment]];
+        }
+
         int[] nextAtAirport = new int[schedule.nAirports];
+        int[] nextAtSegment = new int[bySegment.length];
         for (int id : chronological) {
             int airport = schedule.from(id);
+            int segment = segmentId(airport, schedule.to(id));
             byOrigin[airport][nextAtAirport[airport]++] = id;
+            bySegment[segment][nextAtSegment[segment]++] = id;
         }
     }
 
     int[] departingFrom(int airport) {
         return byOrigin[airport];
+    }
+
+    int[] departingFromTo(int origin, int destination) {
+        return bySegment[segmentId(origin, destination)];
+    }
+
+    private int segmentId(int origin, int destination) {
+        return origin * schedule.nAirports + destination;
     }
 
     int lowerBound(int[] flightIds, int minute) {
