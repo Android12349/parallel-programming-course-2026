@@ -34,6 +34,12 @@ final class Stage1Search {
 
     record Result(long count, List<Route> routes) {}
 
+    record FirstFlights(int[] ids, int start, int end) {
+        int size() {
+            return end - start;
+        }
+    }
+
     private static final Comparator<Route> BEST_FIRST = Comparator.comparingInt(Route::price)
             .thenComparingInt(Route::duration)
             .thenComparingInt(Route::first)
@@ -51,7 +57,10 @@ final class Stage1Search {
             if (!canImprovePrice(price)) {
                 return;
             }
-            Route candidate = new Route(price, duration, first, second, third);
+            offer(new Route(price, duration, first, second, third));
+        }
+
+        void offer(Route candidate) {
             if (routes.size() == TOP_SIZE) {
                 if (BEST_FIRST.compare(candidate, routes.element()) >= 0) {
                     return;
@@ -68,15 +77,24 @@ final class Stage1Search {
         }
     }
 
-    Result search(int origin, int destination, int day) {
-        if (origin == destination) {
-            return new Result(0, List.of());
-        }
-
+    FirstFlights firstFlights(int origin, int day) {
         int[] departures = index.departingFrom(origin);
         int dayStart = day * MINUTES_PER_DAY;
         int start = index.lowerBound(departures, dayStart);
         int end = index.lowerBound(departures, dayStart + MINUTES_PER_DAY);
+        return new FirstFlights(departures, start, end);
+    }
+
+    Result search(int origin, int destination, int day) {
+        FirstFlights first = firstFlights(origin, day);
+        return searchRange(origin, destination, first.ids(), first.start(), first.end());
+    }
+
+    Result searchRange(int origin, int destination, int[] departures, int start, int end) {
+        if (origin == destination) {
+            return new Result(0, List.of());
+        }
+
         TopRoutes top = new TopRoutes();
         long count = 0;
 
@@ -131,6 +149,18 @@ final class Stage1Search {
                     int duration = schedule.arr(thirdFlight) - departure;
                     top.offer(price, duration, firstFlight, secondFlight, thirdFlight);
                 }
+            }
+        }
+        return new Result(count, top.sorted());
+    }
+
+    static Result mergeResults(List<Result> parts) {
+        TopRoutes top = new TopRoutes();
+        long count = 0;
+        for (Result part : parts) {
+            count += part.count();
+            for (Route route : part.routes()) {
+                top.offer(route);
             }
         }
         return new Result(count, top.sorted());
