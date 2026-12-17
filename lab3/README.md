@@ -153,6 +153,7 @@ Q1 DYX CDG 1 count=225302318 ms=89
 Проверка корректности. Поле `ms=` она не сравнивает:
 ```bash
 student-java/check.sh my-output.txt     # Java
+java .\student-java\tools\Stage1Check.java .\student-java\out\stage1-output.txt .\data\expected-stage1.txt     # Windows
 student-cpp/check.sh  my-output.txt     # C++
 ```
 

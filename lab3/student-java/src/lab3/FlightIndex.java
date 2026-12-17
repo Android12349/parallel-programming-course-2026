@@ -1,19 +1,26 @@
 package lab3;
 
+import java.util.Arrays;
+
 final class FlightIndex {
     private final Schedule schedule;
     private final int[][] byOrigin;
     private final int[][] bySegment;
+    private final int[] minPriceBySegment;
 
     FlightIndex(Schedule schedule) {
         this.schedule = schedule;
         int[] flightsPerAirport = new int[schedule.nAirports];
         int[] flightsPerSegment = new int[schedule.nAirports * schedule.nAirports];
+        minPriceBySegment = new int[flightsPerSegment.length];
+        Arrays.fill(minPriceBySegment, Integer.MAX_VALUE);
         int lastDeparture = 0;
         for (int id = 0; id < schedule.nFlights; id++) {
             int origin = schedule.from(id);
+            int segment = segmentId(origin, schedule.to(id));
             flightsPerAirport[origin]++;
-            flightsPerSegment[segmentId(origin, schedule.to(id))]++;
+            flightsPerSegment[segment]++;
+            minPriceBySegment[segment] = Math.min(minPriceBySegment[segment], schedule.price(id));
             lastDeparture = Math.max(lastDeparture, schedule.dep(id));
         }
 
@@ -61,6 +68,10 @@ final class FlightIndex {
 
     int[] departingFromTo(int origin, int destination) {
         return bySegment[segmentId(origin, destination)];
+    }
+
+    int minPrice(int origin, int destination) {
+        return minPriceBySegment[segmentId(origin, destination)];
     }
 
     private int segmentId(int origin, int destination) {
