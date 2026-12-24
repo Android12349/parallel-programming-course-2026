@@ -3,6 +3,7 @@ package lab3;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -12,6 +13,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 
 public class StudentAggregator implements Aggregator {
     private static final long ANSWER_RESERVE_NANOS = Duration.ofMillis(25).toNanos();
@@ -20,15 +22,20 @@ public class StudentAggregator implements Aggregator {
     private final ExecutorService pool;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, Semaphore> limits = new HashMap<>();
+    private final boolean measure;
+    private final LongAdder workerNanos = new LongAdder();
+    private int searches;
 
     public StudentAggregator(Kit kit) {
         client = kit.client();
+        measure = kit.intOption("measure", 0) == 1;
         pool = Executors.newFixedThreadPool(kit.intOption("pool", 64));
         kit.limits().forEach((airline, limit) -> limits.put(airline, new Semaphore(limit, true)));
     }
 
     @Override
     public CompletableFuture<Answer> search(Search search) {
+        searches++;
         Set<PriceKey> keys = SearchPricing.uniqueKeys(search);
         if (keys.isEmpty()) {
             return CompletableFuture.completedFuture(SearchPricing.buildAnswer(search, Map.of()));
@@ -88,12 +95,16 @@ public class StudentAggregator implements Aggregator {
                 active.add(Thread.currentThread());
             }
 
+            long start = measure ? System.nanoTime() : 0;
             PriceResult result = PriceResult.TIMEOUT;
             try {
                 result = requestPrice(search, key);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {
+                if (measure) {
+                    workerNanos.add(System.nanoTime() - start);
+                }
                 completed(key, result);
             }
         }
@@ -125,5 +136,8 @@ public class StudentAggregator implements Aggregator {
     public void close() {
         pool.close();
         timer.close();
+        if (measure && searches > 0) {
+            System.out.printf(Locale.ROOT, "worker_ms_per_search=%.3f%n", workerNanos.sum() / 1e6 / searches);
+        }
     }
 }
