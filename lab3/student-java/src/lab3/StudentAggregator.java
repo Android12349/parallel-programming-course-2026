@@ -2,53 +2,128 @@ package lab3;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 public class StudentAggregator implements Aggregator {
     private static final long ANSWER_RESERVE_NANOS = Duration.ofMillis(25).toNanos();
 
     private final AirlineClient client;
     private final ExecutorService pool;
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+    private final Map<String, Semaphore> limits = new HashMap<>();
 
     public StudentAggregator(Kit kit) {
         client = kit.client();
         pool = Executors.newFixedThreadPool(kit.intOption("pool", 64));
+        kit.limits().forEach((airline, limit) -> limits.put(airline, new Semaphore(limit, true)));
     }
 
     @Override
     public CompletableFuture<Answer> search(Search search) {
-        Map<PriceKey, CompletableFuture<PriceResult>> pending = new HashMap<>();
-        for (PriceKey key : SearchPricing.uniqueKeys(search)) {
-            pending.put(key, CompletableFuture.supplyAsync(() -> requestPrice(search, key), pool));
+        Set<PriceKey> keys = SearchPricing.uniqueKeys(search);
+        if (keys.isEmpty()) {
+            return CompletableFuture.completedFuture(SearchPricing.buildAnswer(search, Map.of()));
         }
 
-        return CompletableFuture.allOf(pending.values().toArray(CompletableFuture<?>[]::new))
-                .thenApply(ignored -> {
-                    Map<PriceKey, PriceResult> responses = new HashMap<>();
-                    pending.forEach((key, future) -> responses.put(key, future.join()));
-                    return SearchPricing.buildAnswer(search, responses);
-                });
+        SearchRun run = new SearchRun(search, keys.size());
+        long delay = search.remainingNanos() - ANSWER_RESERVE_NANOS;
+        ScheduledFuture<?> cutoff = timer.schedule(run::expire, delay, TimeUnit.NANOSECONDS);
+        run.answer.whenComplete((answer, error) -> cutoff.cancel(false));
+        for (PriceKey key : keys) {
+            pool.execute(() -> run.fetch(key));
+        }
+        return run.answer;
     }
 
-    private PriceResult requestPrice(Search search, PriceKey key) {
-        long remaining = search.remainingNanos() - ANSWER_RESERVE_NANOS;
-        if (remaining <= 0) {
-            return PriceResult.TIMEOUT;
+    private PriceResult requestPrice(Search search, PriceKey key) throws InterruptedException {
+        Semaphore limit = limits.get(key.airline());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long remaining = search.remainingNanos() - ANSWER_RESERVE_NANOS;
+            if (remaining <= 0 || !limit.tryAcquire(remaining, TimeUnit.NANOSECONDS)) {
+                return PriceResult.TIMEOUT;
+            }
+            try {
+                remaining = search.remainingNanos() - ANSWER_RESERVE_NANOS;
+                if (remaining <= 0) {
+                    return PriceResult.TIMEOUT;
+                }
+                PriceResult result = client.get(key, search.id(), Duration.ofNanos(remaining));
+                if (result.kind() != PriceResult.Kind.ERR) {
+                    return result;
+                }
+            } finally {
+                limit.release();
+            }
+        }
+        return PriceResult.ERR;
+    }
+
+    private final class SearchRun {
+        private final Search search;
+        private final CompletableFuture<Answer> answer = new CompletableFuture<>();
+        private final Map<PriceKey, PriceResult> responses = new HashMap<>();
+        private final Set<Thread> active = new HashSet<>();
+        private int remaining;
+        private boolean expired;
+
+        SearchRun(Search search, int remaining) {
+            this.search = search;
+            this.remaining = remaining;
         }
 
-        try {
-            return client.get(key, search.id(), Duration.ofNanos(remaining));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return PriceResult.TIMEOUT;
+        void fetch(PriceKey key) {
+            synchronized (this) {
+                if (expired) {
+                    return;
+                }
+                active.add(Thread.currentThread());
+            }
+
+            PriceResult result = PriceResult.TIMEOUT;
+            try {
+                result = requestPrice(search, key);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                completed(key, result);
+            }
+        }
+
+        private synchronized void completed(PriceKey key, PriceResult result) {
+            if (result.ok()) {
+                responses.put(key, result);
+            }
+            active.remove(Thread.currentThread());
+            remaining--;
+            if (remaining == 0 || (expired && active.isEmpty())) {
+                answer.complete(SearchPricing.buildAnswer(search, responses));
+            }
+        }
+
+        synchronized void expire() {
+            if (remaining == 0) {
+                return;
+            }
+            expired = true;
+            active.forEach(Thread::interrupt);
+            if (active.isEmpty()) {
+                answer.complete(SearchPricing.buildAnswer(search, responses));
+            }
         }
     }
 
     @Override
     public void close() {
         pool.close();
+        timer.close();
     }
 }
